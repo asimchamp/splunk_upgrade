@@ -1,0 +1,1469 @@
+<form version="1.1" theme="dark">
+  <label>Search Performance Monitoring Dashboard</label>
+  <description>Comprehensive monitoring for Search Head performance, scheduler efficiency, concurrency limits, and resource optimization - Identifies issues, gaps, and provides actionable resolutions</description>
+  <search id="concurrency_base">
+    <query>
+| rest "/services/server/status/limits/search-concurrency" splunk_server=local 
+| eval max_hist=max_hist_searches, max_realtime=max_realtime_searches 
+| eval max_searches=max_hist+max_realtime 
+| fields max_hist 
+| rename max_hist as max_searches 
+| appendcols 
+    [search index=_internal source=*metrics.log group="search_concurrency" host=$host_token$
+    | bin span=1m _time 
+    | stats sum(active_hist_searches) as active_hist, sum(active_realtime_searches) as active_realtime by _time 
+    | stats avg(active_hist) as active_hist, avg(active_realtime_searches) as active_realtime 
+    | fillnull value=0 active_hist, active_realtime
+    | eval current_searches=round(active_hist+active_realtime, 2)
+    | fields _time current_searches active_hist active_realtime] 
+| fillnull value=0 current_searches 
+| eval utilization_pct=round((current_searches/max_searches)*100, 2)
+        </query>
+    <earliest>$time_token.earliest$</earliest>
+    <latest>$time_token.latest$</latest>
+  </search>
+  <!-- Individual Issue Panels - Severity & Count -->
+  <!-- Individual Issue Panels - Severity & Count -->
+  <fieldset submitButton="true" autoRun="true">
+    <input type="time" token="time_token" searchWhenChanged="true">
+      <label>Time Range</label>
+      <default>
+        <earliest>-4h@h</earliest>
+        <latest>now</latest>
+      </default>
+    </input>
+    <input type="dropdown" token="host_token">
+      <label>Host</label>
+      <choice value="sh-.splunkcloud.com">ES</choice>
+      <default>Asims-MacBook-Pro.local</default>
+      <initialValue>Asims-MacBook-Pro.local</initialValue>
+    </input>
+  </fieldset>
+  <row>
+    <panel>
+      <html>
+        <h1 style="text-align:center; color:#1e93ff; font-size:24px; padding:10px; border-radius:8px;">
+          🚀 Executive Dashboard - Search Performance Health
+        </h1>
+      </html>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>⏰ Total Searches, Reports, Datamodels Schedule</title>
+      <single>
+        <search>
+          <query>| rest /servicesNS/-/-/saved/searches
+  | search disabled=0 is_scheduled=1
+  | eval object_type=if(is_report=1,"Report","Saved Search")
+  | eval schedule=coalesce(cron_schedule, schedule)
+  | table title app owner object_type schedule
+| append
+[
+  | rest /servicesNS/-/-/datamodel/model
+  | rex field=acceleration "^\{\"enabled\"\:(?&lt;is_enabled&gt;[^\,]+)"
+  | search is_enabled=true
+  | eval object_type="Data Model (Accelerated)"
+  | table title app owner object_type
+]
+| stats count</query>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="drilldown">all</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd94e17","0xd41f1f"]</option>
+        <option name="rangeValues">[1200,1300,1400]</option>
+        <option name="refresh.display">preview</option>
+        <option name="unit">searches</option>
+        <option name="useColors">1</option>
+        <option name="useThousandSeparators">1</option>
+        <drilldown>
+          <link target="_blank">search?q=%7C%20rest%20%22%2Fservices%2Fserver%2Fstatus%2Flimits%2Fsearch-concurrency%22&amp;earliest=$time_token.earliest$&amp;latest=$time_token.latest$</link>
+        </drilldown>
+      </single>
+    </panel>
+    <panel>
+      <title>🔄 Search Concurrency Health (Current vs Maximum)</title>
+      <single>
+        <search base="concurrency_base">
+          <query>| stats latest(current_searches) as current_searches, latest(max_searches) as max_searches
+| eval utilization_pct=round((current_searches/max_searches)*100,2)
+| eval status=case(
+    utilization_pct &gt;= 80, "CRITICAL",
+    utilization_pct &gt;= 60, "ELEVATED",
+    1=1, "HEALTHY"
+  )
+| eval display_value=current_searches." / ".max_searches
+| fields display_value, utilization_pct, status, current_searches, max_searches</query>
+        </search>
+        <option name="drilldown">all</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[60,100]</option>
+        <option name="refresh.display">preview</option>
+        <option name="unit">searches</option>
+        <option name="useColors">1</option>
+        <option name="useThousandSeparators">1</option>
+        <drilldown>
+          <link target="_blank">search?q=%7C%20rest%20%22%2Fservices%2Fserver%2Fstatus%2Flimits%2Fsearch-concurrency%22&amp;earliest=$time_token.earliest$&amp;latest=$time_token.latest$</link>
+        </drilldown>
+      </single>
+    </panel>
+    <panel>
+      <title>🎯 Concurrency Gauge</title>
+      <single>
+        <search base="concurrency_base">
+          <query>
+| stats latest(utilization_pct) as utilization_pct
+| fields utilization_pct
+          </query>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="height">115</option>
+        <option name="numberPrecision">0.00</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[60,80]</option>
+        <option name="underLabel">Utilization %</option>
+        <option name="unit">%</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>📊 Total Searches Run</title>
+      <single>
+        <search>
+          <query>| search index=_internal sourcetype=scheduler host=$host_token$ sourcetype=scheduler status="*"
+     | bin _time span=1h
+     | stats dc(savedsearch_name) as count by _time
+     | stats avg(count) as count
+     | eval count=round(count, 0)
+     | eval severity=case(
+         count &gt; 1000, "🔴 CRITICAL",
+         count &gt; 900, "🟡 ELEVATED",
+         1=1, "🟢 NORMAL")
+     | eval severity = severity + " - " + count
+     | table severity count</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="drilldown">none</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[900,1000]</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="underLabel">Total Searches Run</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>⏭️ Total Searches Skipped</title>
+      <single>
+        <search>
+          <query>| search index=_internal host=$host_token$ sourcetype=scheduler status="skipped" search_type=scheduled
+     | stats count
+     | eval severity=case(
+         count &gt; 5, "🔴 CRITICAL",
+         count &gt; 1, "🟡 ELEVATED",
+         1=1, "🟢 NORMAL")
+         | eval severity = severity + " - " + count
+     | table severity</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="drilldown">none</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[1,5]</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="underLabel">Total Skipped</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>⏱️ Long-Running Searches</title>
+      <single>
+        <search>
+          <query>| search index=_audit host=$host_token$ action=search info=completed 
+     | eval runtime_seconds=tonumber(total_run_time)
+     | where runtime_seconds &gt; 300
+     | stats dc(search_id) as count
+     | eval severity=case(
+         count &gt; 50, "🔴 CRITICAL",
+         count &gt; 20, "🟡 ELEVATED",
+         1=1, "🟢 NORMAL")
+     | eval severity = severity + " - " + count
+     | table severity</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="drilldown">none</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[20,50]</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="underLabel">Searches &gt;5 min</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>🔀 Scheduled Search Collisions</title>
+      <single>
+        <search>
+          <query>| rest /servicesNS/-/-/saved/searches splunk_server=local 
+     | where is_scheduled=1 AND disabled=0
+     | stats count by cron_schedule
+     | fields count
+     | eval severity=case(
+         count &gt; 30, "🔴 CRITICAL (&gt;30 at same time)",
+         count &gt; 20, "🟡 ELEVATED (20-30 at same time)",
+         1=1, "🟢 NORMAL (&lt;20)")
+     | sort - count
+     | head 1
+     | eval severity = severity + " - " + count
+     | table severity</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="drilldown">none</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[20,30]</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="underLabel">Max Collisions</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>⏰ Peak Hour Cron Collisions</title>
+      <single>
+        <search>
+          <query>| search index=_internal source=*metrics.log group="search_concurrency" host=$host_token$
+     | bin span=1m _time 
+     | stats sum(active_hist_searches) as active_hist, sum(active_realtime_searches) as active_realtime by _time 
+     | fillnull value=0 active_hist, active_realtime 
+     | eval count=round(active_hist+active_realtime, 2)
+     | stats avg(count) as count
+     | fields count
+     | eval count = round(count ,2)
+     | eval severity=case(
+         count &gt; 80, "🔴 CRITICAL (&gt;20 concurrent)",
+         count &gt; 65, "🟡 ELEVATED (10-20 concurrent)",
+         1=1, "🟢 NORMAL (&lt;10)")
+     | eval severity = severity + " - " + count
+     | table severity</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="drilldown">none</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[65,80]</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="underLabel">Avg Concurrent</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>💾 High Disk I/O Operations</title>
+      <single>
+        <search>
+          <query>| search index=_introspection host=$host_token$ component=Hostwide earliest=-15m latest=now
+     | eval read_ops=tonumber(coalesce('data.read_ops', 0))
+     | eval write_ops=tonumber(coalesce('data.write_ops', 0))
+     | eval total_ops=read_ops + write_ops
+     | stats avg(total_ops) as avg_io by host
+     | where avg_io &gt; 10000
+     | stats count
+     | eval severity=case(
+         count &gt; 5, "🔴 CRITICAL (Disk saturation)",
+         count &gt; 2, "🟡 ELEVATED (High I/O)",
+         1=1, "🟢 NORMAL")
+     | eval severity = severity + " - " + count
+     | table severity</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="drilldown">none</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[2,5]</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="underLabel">High I/O Hosts</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>💻 Critical CPU Utilization</title>
+      <single>
+        <search>
+          <query>index=_introspection host=$host_token$ component=Hostwide earliest=-15m latest=now
+     | eval cpu_pct=tonumber(coalesce('data.cpu_system_pct', 0)) + tonumber(coalesce('data.cpu_user_pct', 0))
+     | stats avg(cpu_pct) as count
+     | fields count
+     | eval count = round(count ,2)
+     | eval severity=case(
+         count &gt; 80, "🔴 CRITICAL (&gt;80%)",
+         count &gt; 60, "🟡 ELEVATED (60-80%)",
+         1=1, "🟢 NORMAL (&lt;60%)")
+     | eval severity = severity + " - " + count
+     | table severity</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="drilldown">none</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[60,80]</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="underLabel">CPU Usage %</option>
+        <option name="unit">%</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>🧠 Memory Pressure</title>
+      <single>
+        <search>
+          <query>| search index=_introspection host=$host_token$ component=Hostwide earliest=-15m latest=now
+     | eval mem_used=tonumber(coalesce('data.mem_used', 0))
+     | eval mem_total=tonumber(coalesce('data.mem', 1))
+     | eval mem_used_pct=if(mem_total &gt; 0, (mem_used / mem_total) * 100, 0)
+     | stats avg(mem_used_pct) as count
+     | fields count
+     | eval count = round(count ,2)
+     | eval severity=case(
+         count &gt; 90, "🔴 CRITICAL (&gt;90%)",
+         count &gt; 60, "🟡 ELEVATED (75-90%)",
+         1=1, "🟢 NORMAL (&lt;75%)")
+     | eval severity = severity + " - " + count
+     | table severity</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="drilldown">none</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[60,90]</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="underLabel">Memory Usage %</option>
+        <option name="unit">%</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+    <panel>
+      <title>📦 Queue Blocking</title>
+      <single>
+        <search>
+          <query>| search index=_internal  host=$host_token$ source=*metrics.log* group=queue earliest=-15m latest=now
+     | eval fill_pct=tonumber(coalesce(current_size, 0)) / tonumber(coalesce(max_size, 1)) * 100
+     | stats avg(fill_pct) as count 
+     | fields count
+     | eval count = round(count ,2)
+     | eval severity=case(
+         count &gt; 80, "🔴 CRITICAL (&gt;80% full)",
+         count &gt; 60, "🟡 ELEVATED (70-90% full)",
+         1=1, "🟢 NORMAL (&lt;70%)")
+     | eval severity = severity + " - " + count
+     | table severity</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="colorMode">block</option>
+        <option name="drilldown">none</option>
+        <option name="rangeColors">["0x65a637","0xf7bc38","0xd93f3c"]</option>
+        <option name="rangeValues">[60,80]</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="underLabel">Queue Fill %</option>
+        <option name="unit">%</option>
+        <option name="useColors">1</option>
+      </single>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>📈 Concurrency Trend (1-min intervals)</title>
+      <chart>
+        <search>
+          <query>index=_internal source=*metrics.log group="search_concurrency" host="$host_token$" 
+| bin span=1m _time 
+| stats sum(active_hist_searches) as active_hist, sum(active_realtime_searches) as active_realtime by _time 
+| fillnull value=0 active_hist, active_realtime 
+| eval current_searches=round(active_hist+active_realtime, 2) 
+| eval max_hist = "78"
+| fields _time current_searches max_hist</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="charting.axisLabelsX.majorLabelStyle.overflowMode">ellipsisNone</option>
+        <option name="charting.axisLabelsX.majorLabelStyle.rotation">0</option>
+        <option name="charting.axisTitleX.visibility">visible</option>
+        <option name="charting.axisTitleY.visibility">visible</option>
+        <option name="charting.axisTitleY2.visibility">visible</option>
+        <option name="charting.axisX.scale">linear</option>
+        <option name="charting.axisY.scale">linear</option>
+        <option name="charting.chart">line</option>
+        <option name="charting.chart.overlayFields">"Utilization %"</option>
+        <option name="charting.chart.showDataLabels">none</option>
+        <option name="charting.fieldColors">{"Utilization %": "#FF6B6B", "Active Searches": "#4ECDC4"}</option>
+        <option name="charting.legend.labelStyle.overflowMode">ellipsisMiddle</option>
+        <option name="charting.legend.placement">bottom</option>
+        <option name="charting.lineWidth">2</option>
+        <option name="refresh.display">progressbar</option>
+      </chart>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>🔥 Searches Heatmap - GitHub Style (Day x Hour Matrix)</title>
+      <table>
+        <search>
+          <query>index=_internal  host=$host_token$ sourcetype=scheduler status="*"
+| bin _time span=1h
+| eval hour=strftime(_time, "%H")
+| eval date=strftime(_time, "%m/%d/%Y")
+| eval day_of_week=strftime(_time, "%a")
+| eval date_epoch=strftime(_time, "%Y%m%d")
+| eval is_weekend=if(day_of_week="Sat" OR day_of_week="Sun", 1, 0)
+| stats sum(eval(1)) as search_count, max(day_of_week) as day_of_week, max(is_weekend) as is_weekend by date, date_epoch, hour
+| eval severity=case(
+    search_count &gt; 35, "🔴 Critical",
+    search_count &gt; 30, "🟠 High",
+    search_count &gt; 25, "🟡 Moderate",
+    search_count &gt; 20, "🟢 Low",
+    1=1, "⚪ None"
+  )
+| eval display_value=search_count
+``` Create matrix format with dates as rows and hours as columns```
+| eval date_display=date." (".day_of_week.")"
+| xyseries date_display hour display_value
+| eval date_sort=strftime(strptime(substr(date_display, 1, 10), "%m/%d/%Y"), "%Y%m%d")
+| sort - date_sort
+| fields - date_sort
+| rename date_display as day
+| fillnull value="-"</query>
+          <earliest>-7d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="dataOverlayMode">heatmap</option>
+        <option name="drilldown">cell</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="rowNumbers">false</option>
+        <option name="wrap">false</option>
+        <format type="color" field="day">
+          <colorPalette type="expression">case(match(value, "\(Sat\)|\(Sun\)"), "#4ECDC4", 1=1, "#1e93ff")</colorPalette>
+        </format>
+        <format type="color" field="00">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="01">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="02">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="03">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="04">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="05">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="06">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="07">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="08">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="09">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="10">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="11">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="12">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="13">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="14">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="15">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="16">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="17">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="18">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="19">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="20">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="21">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="22">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+        <format type="color" field="23">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="60" midValue="30" minValue="0"></scale>
+        </format>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>🔥 Skipped Searches Heatmap - GitHub Style (Day x Hour Matrix)</title>
+      <table>
+        <search>
+          <query>``` Get actual skipped search data```
+index=_internal host=$host_token$ sourcetype=scheduler status="skipped" search_type=scheduled earliest=-30d latest=now
+| bin _time span=1h
+| eval hour=strftime(_time, "%H")
+| eval date=strftime(_time, "%m/%d/%Y")
+| eval day_of_week=strftime(_time, "%a")
+| stats sum(eval(1)) as search_count by date, day_of_week, hour
+
+``` Append all possible date-hour combinations for last 30 days```
+| append 
+    [| makeresults count=30
+    | streamstats count as day_offset
+    | eval day_offset=day_offset-1
+    | eval _time=relative_time(now(), "-".day_offset."d@d")
+    | eval date=strftime(_time, "%m/%d/%Y")
+    | eval day_of_week=strftime(_time, "%a")
+    | eval hour="00,01,02,03,04,05,06,07,08,09,10,11,12,13,14,15,16,17,18,19,20,21,22,23"
+    | makemv delim="," hour
+    | mvexpand hour
+    | eval search_count=0
+    | fields date, day_of_week, hour, search_count]
+
+``` Aggregate: keep real data over zeros```
+| stats max(search_count) as search_count, max(day_of_week) as day_of_week by date, hour
+| eval display_value=if(search_count=0, "-", tostring(search_count))
+
+``` Create matrix format with dates as rows and hours as columns```
+| eval date_display=date." (".day_of_week.")"
+| xyseries date_display hour display_value
+| eval date_sort=strftime(strptime(substr(date_display, 1, 10), "%m/%d/%Y"), "%Y%m%d")
+| sort - date_sort
+| fields - date_sort
+| rename date_display as day
+| fillnull value="-"</query>
+          <earliest>-7d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="dataOverlayMode">heatmap</option>
+        <option name="drilldown">cell</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="rowNumbers">false</option>
+        <option name="wrap">false</option>
+        <format type="color" field="day">
+          <colorPalette type="expression">case(match(value, "\(Sat\)|\(Sun\)"), "#4ECDC4", 1=1, "#1e93ff")</colorPalette>
+        </format>
+        <format type="color" field="00">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="01">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="02">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="03">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="04">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="05">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="06">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="07">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="08">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="09">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="10">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="11">
+          <colorPalette type="minMidMax" maxColor="#f7bc38" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="12">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="13">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="14">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="15">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="16">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="17">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="18">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="19">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="20">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="21">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="22">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+        <format type="color" field="23">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" maxValue="10" midValue="3" minValue="0"></scale>
+        </format>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>🔥 Searches Heatmap - Last 30 Days (Date x Hour Matrix)</title>
+      <table>
+        <search>
+          <query>index=_internal  host=$host_token$ sourcetype=scheduler status="*"
+| bin _time span=1h
+| eval hour=strftime(_time, "%H")
+| eval date=strftime(_time, "%m/%d/%Y")
+| eval day_of_week=strftime(_time, "%a")
+| eval date_epoch=strftime(_time, "%Y%m%d")
+| eval is_weekend=if(day_of_week="Sat" OR day_of_week="Sun", 1, 0)
+| stats sum(eval(1)) as search_count, max(day_of_week) as day_of_week, max(is_weekend) as is_weekend by date, date_epoch, hour
+| eval severity=case(
+    search_count &gt; 35, "🔴 Critical",
+    search_count &gt; 30, "🟠 High",
+    search_count &gt; 25, "🟡 Moderate",
+    search_count &gt; 20, "🟢 Low",
+    1=1, "⚪ None"
+  )
+| eval display_value=search_count
+``` Create matrix format with dates as rows and hours as columns```
+| eval date_display=date." (".day_of_week.")"
+| xyseries date_display hour display_value
+| eval date_sort=strftime(strptime(substr(date_display, 1, 10), "%m/%d/%Y"), "%Y%m%d")
+| sort - date_sort
+| fields - date_sort
+| rename date_display as date
+| fillnull value="-"</query>
+          <earliest>-30d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">30</option>
+        <option name="dataOverlayMode">heatmap</option>
+        <option name="drilldown">cell</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="rowNumbers">false</option>
+        <option name="wrap">false</option>
+        <format type="color" field="date">
+          <colorPalette type="expression">case(match(value, "\(Sat\)|\(Sun\)"), "#4ECDC4", 1=1, "#1e93ff")</colorPalette>
+        </format>
+        <format type="color" field="00">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="01">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="02">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="03">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="04">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="05">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="06">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="07">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="08">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="09">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="10">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="11">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="12">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="13">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="14">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="15">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="16">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="17">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="18">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="19">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="20">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="21">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="22">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+        <format type="color" field="23">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="30" maxValue="60"></scale>
+        </format>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>🔥 Skipped Searches Heatmap - Last 30 Days (Date x Hour Matrix)</title>
+      <table>
+        <search>
+          <query>``` Get actual skipped search data```
+index=_internal host=$host_token$ sourcetype=scheduler status="skipped" search_type=scheduled earliest=-30d latest=now
+| bin _time span=1h
+| eval hour=strftime(_time, "%H")
+| eval date=strftime(_time, "%m/%d/%Y")
+| eval day_of_week=strftime(_time, "%a")
+| stats sum(eval(1)) as search_count by date, day_of_week, hour
+
+``` Append all possible date-hour combinations for last 30 days```
+| append 
+    [| makeresults count=30
+    | streamstats count as day_offset
+    | eval day_offset=day_offset-1
+    | eval _time=relative_time(now(), "-".day_offset."d@d")
+    | eval date=strftime(_time, "%m/%d/%Y")
+    | eval day_of_week=strftime(_time, "%a")
+    | eval hour="00,01,02,03,04,05,06,07,08,09,10,11,12,13,14,15,16,17,18,19,20,21,22,23"
+    | makemv delim="," hour
+    | mvexpand hour
+    | eval search_count=0
+    | fields date, day_of_week, hour, search_count]
+
+``` Aggregate: keep real data over zeros```
+| stats max(search_count) as search_count, max(day_of_week) as day_of_week by date, hour
+| eval display_value=if(search_count=0, "-", tostring(search_count))
+
+``` Create matrix format with dates as rows and hours as columns```
+| eval date_display=date." (".day_of_week.")"
+| xyseries date_display hour display_value
+| eval date_sort=strftime(strptime(substr(date_display, 1, 10), "%m/%d/%Y"), "%Y%m%d")
+| sort - date_sort
+| fields - date_sort
+| rename date_display as date
+| fillnull value="-"</query>
+          <earliest>-30d</earliest>
+          <latest>now</latest>
+        </search>
+        <option name="count">30</option>
+        <option name="dataOverlayMode">heatmap</option>
+        <option name="drilldown">cell</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="rowNumbers">false</option>
+        <option name="wrap">false</option>
+        <format type="color" field="date">
+          <colorPalette type="expression">case(match(value, "\(Sat\)|\(Sun\)"), "#4ECDC4", 1=1, "#1e93ff")</colorPalette>
+        </format>
+        <format type="color" field="00">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="01">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="02">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="03">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="04">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="05">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="06">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="07">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="08">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="09">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="10">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="11">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="12">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="13">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="14">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="15">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="16">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="17">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="18">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="19">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="20">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="21">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="22">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+        <format type="color" field="23">
+          <colorPalette type="minMidMax" maxColor="#d93f3c" midColor="#f7bc38" minColor="#65a637"></colorPalette>
+          <scale type="minMidMax" minValue="0" midValue="3" maxValue="10"></scale>
+        </format>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>⚠️ Skipped Searches Analysis - Root Cause Breakdown</title>
+      <chart>
+        <title>Skipped Searches Over Time (Hourly Pattern)</title>
+        <search>
+          <query>index=_internal host=$host_token$ sourcetype=scheduler status="skipped" search_type!="*acceleration"
+| eval skip_reason=coalesce(reason, "unknown")
+| timechart count by skip_reason limit=10</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="charting.axisLabelsX.majorLabelStyle.rotation">-45</option>
+        <option name="charting.axisTitleX.text">Time</option>
+        <option name="charting.axisTitleY.text">Skip Count</option>
+        <option name="charting.chart">column</option>
+        <option name="charting.chart.stackMode">stacked</option>
+        <option name="charting.drilldown">all</option>
+        <option name="charting.fieldColors">{"max_concurrent_searches": "#d93f3c", "window closed": "#f7bc38", "quota exceeded": "#ff6b6b", "unknown": "#a0a0a0"}</option>
+        <option name="charting.legend.placement">right</option>
+        <option name="refresh.display">progressbar</option>
+        <drilldown>
+          <link target="_blank">search?q=index%3D_internal%20sourcetype%3Dscheduler%20status%3D%22skipped%22%20%7C%20table%20_time%20host%20app%20savedsearch_name%20reason%20user&amp;earliest=$time_token.earliest$&amp;latest=$time_token.latest$</link>
+        </drilldown>
+      </chart>
+    </panel>
+    <panel>
+      <title>👥 Skips by Search Owner</title>
+      <chart>
+        <search>
+          <query>
+index=_internal host=$host_token$ sourcetype=scheduler status="skipped" search_type!="*acceleration"
+| stats count as skip_count by user
+| sort -skip_count
+| head 10
+          </query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="charting.chart">pie</option>
+        <option name="charting.chart.showPercent">true</option>
+        <option name="charting.legend.placement">right</option>
+      </chart>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>📋 Skip Details by Reason</title>
+      <table>
+        <search>
+          <query>index=_internal host=$host_token$ sourcetype=scheduler status="skipped" search_type!="*acceleration"
+| eval skip_reason=coalesce(reason, "unknown")
+| stats count as skip_count, values(savedsearch_name) as affected_searches, dc(savedsearch_name) as unique_searches, values(user) as owners by skip_reason
+| eval affected_searches=mvindex(affected_searches, 0, 5)
+| sort -skip_count
+| eval severity=case(
+    skip_count &gt; 5, "🔴 CRITICAL",
+    skip_count &gt; 1, "🟡 ELEVATED",
+    1=1, "🟢 NORMAL"
+  )
+| table severity, skip_reason, skip_count, unique_searches, owners, affected_searches
+| rename severity as "Severity", skip_reason as "Skip Reason", skip_count as "Total Skips", unique_searches as "Unique Searches", owners as "Owners", affected_searches as "Sample Searches (5)"</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="dataOverlayMode">heatmap</option>
+        <option name="drilldown">row</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="rowNumbers">true</option>
+        <format type="color" field="Severity">
+          <colorPalette type="map">{"🔴 CRITICAL": "#d93f3c", "🟡 ELEVATED": "#f7bc38", "🟢 NORMAL": "#65a637"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>💻 Search Head CPU Performance by Host Group (90th Percentile)</title>
+      <chart>
+        <title>🖥️ CPU Usage by Host Group (15-min intervals, 90th percentile)</title>
+        <search>
+          <query>index=_cmc_summary  source="splunk-metrics-summary" component=hostwide host_group!=indexer 
+    [ rest /services/server/info splunk_server=local 
+    | fields splunk_server 
+    | rex field=splunk_server "^[^.]+[.](?&lt;stack&gt;[^.]+)" 
+    | eval host="*.".stack.".*splunk*" 
+    | fields host] 
+| timechart span=1h fixedrange=false exactperc90(cpuUsedPct) as cpuUsedPct_P90 by host_group 
+| eval Elevated=60, Critical=80</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="charting.axisTitleX.text">Time</option>
+        <option name="charting.axisTitleY.text">CPU % (90th Percentile)</option>
+        <option name="charting.axisY.maximumNumber">100</option>
+        <option name="charting.axisY.minimumNumber">0</option>
+        <option name="charting.axisY.scale">linear</option>
+        <option name="charting.chart">line</option>
+        <option name="charting.chart.overlayFields">status</option>
+        <option name="charting.chart.showDataLabels">minmax</option>
+        <option name="charting.legend.placement">bottom</option>
+        <option name="charting.lineWidth">2</option>
+        <option name="refresh.display">progressbar</option>
+      </chart>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>📅 Scheduled Searches Inventory &amp; Cron Collision Detection</title>
+      <table>
+        <title>Active Scheduled Searches with Collision Detection</title>
+        <search>
+          <query>| rest /servicesNS/-/-/saved/searches splunk_server=local 
+| where is_scheduled=1 AND disabled=0
+| eval cron_pattern=cron_schedule
+| eventstats count as collision_count by cron_schedule
+| eval collision_status=case(
+    collision_count &gt; 5, "🔴 HIGH COLLISION (".collision_count." searches)",
+    collision_count &gt; 2, "🟡 MODERATE COLLISION (".collision_count." searches)",
+    1=1, "🟢 NO COLLISION"
+  )
+| eval search_preview=substr(search, 1, 80)."..."
+| eval next_run=strftime(relative_time(now(), cron_schedule), "%Y-%m-%d %H:%M:%S")
+| table title, "eai:acl.app", author, cron_schedule, collision_status, collision_count, next_run, search_preview, actions, realtime_schedule, schedule_window
+| rename title as "Search Title", "eai:acl.app" as "App", author as "Owner", cron_schedule as "Cron Pattern", collision_status as "Collision Status", collision_count as "Searches at Same Time", next_run as "Next Scheduled Run", search_preview as "Search Preview", actions as "Actions", realtime_schedule as "Realtime", schedule_window as "Window"
+| sort - "Searches at Same Time", "Cron Pattern"</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="drilldown">row</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="rowNumbers">true</option>
+        <option name="wrap">true</option>
+        <format type="color" field="Collision Status">
+          <colorPalette type="expression">case(match(value, "HIGH COLLISION"), "#d93f3c", match(value, "MODERATE COLLISION"), "#f7bc38", match(value, "NO COLLISION"), "#65a637")</colorPalette>
+        </format>
+        <drilldown>
+          <link target="_blank">/manager/search/saved/searches/$row.Search Title$</link>
+        </drilldown>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <html>
+        <h1 style="text-align:center; color:#ff6b6b; font-size:22px; padding:10px;border-radius:8px;">
+          🚨 Issue Identification &amp; Gap Analysis
+        </h1>
+      </html>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>🔍 Top Issues Summary - Actionable Intelligence</title>
+      <table>
+        <search>
+          <query>| union
+    [| search index=_internal sourcetype=scheduler host=$host_token$ sourcetype=scheduler status="*"
+     | bin _time span=1h
+     | stats dc(savedsearch_name) as count by _time
+     | stats avg(count) as count
+     | eval count=round(count, 0)
+     | eval issue_type="Total Searches Run Over Time"
+     | eval severity=case(
+         count &gt; 1000, "🔴 CRITICAL",
+         count &gt; 900, "🟡 ELEVATED",
+         1=1, "🟢 NORMAL")
+     | eval recommended_action="Monitor search scheduling patterns. Stagger cron schedules during peak hours to distribute load."]
+    
+    [| search index=_internal host=$host_token$ sourcetype=scheduler status="skipped" search_type=scheduled
+     | stats count
+     | eval issue_type="Total Searches Skipped"
+     | eval severity=case(
+         count &gt; 5, "🔴 CRITICAL",
+         count &gt; 1, "🟡 ELEVATED",
+         1=1, "🟢 NORMAL")
+     | eval recommended_action="Increase max_concurrent_searches or enable schedule window='auto'. Review skipped search priorities."]
+    
+    [| search index=_introspection host=$host_token$ component=Hostwide earliest=-15m latest=now
+     | eval cpu_pct=tonumber(coalesce('data.cpu_system_pct', 0)) + tonumber(coalesce('data.cpu_user_pct', 0))
+     | stats avg(cpu_pct) as count
+     | fields count
+     | eval issue_type="Critical CPU Utilization"
+     | eval count = round(count ,2)
+     | eval severity=case(
+         count &gt; 80, "🔴 CRITICAL (&gt;80%)",
+         count &gt; 60, "🟡 ELEVATED (60-80%)",
+         1=1, "🟢 NORMAL (&lt;60%)")
+     | eval recommended_action="Investigate workload distribution. Consider horizontal scaling or search optimization. Review concurrent search limits."]
+    
+    [| search index=_introspection host=$host_token$ component=Hostwide earliest=-15m latest=now
+     | eval mem_used=tonumber(coalesce('data.mem_used', 0))
+     | eval mem_total=tonumber(coalesce('data.mem', 1))
+     | eval mem_used_pct=if(mem_total &gt; 0, (mem_used / mem_total) * 100, 0)
+     | stats avg(mem_used_pct) as count
+     | fields count
+     | eval count = round(count ,2)
+     | eval issue_type="Memory Pressure Detected"
+     | eval severity=case(
+         count &gt; 90, "🔴 CRITICAL (&gt;90%)",
+         count &gt; 60, "🟡 ELEVATED (75-90%)",
+         1=1, "🟢 NORMAL (&lt;75%)")
+     | eval recommended_action="Review memory-intensive searches. Optimize field extractions and stats commands. Consider increasing system memory."]
+    
+    [| search index=_internal  host=$host_token$ source=*metrics.log* group=queue earliest=-15m latest=now
+     | eval fill_pct=tonumber(coalesce(current_size, 0)) / tonumber(coalesce(max_size, 1)) * 100
+     | stats avg(fill_pct) as count 
+     | fields count
+     | eval count = round(count ,2)
+     | eval issue_type="Queue Blocking/Congestion"
+     | eval severity=case(
+         count &gt; 80, "🔴 CRITICAL (&gt;80% full)",
+         count &gt; 60, "🟡 ELEVATED (70-90% full)",
+         1=1, "🟢 NORMAL (&lt;70%)")
+     | eval recommended_action="Check downstream indexers and network connectivity. May need to increase queue size or optimize data flow."]
+    
+    [| search index=_internal source=*metrics.log group="search_concurrency" host=$host_token$
+     | bin span=1m _time 
+     | stats sum(active_hist_searches) as active_hist, sum(active_realtime_searches) as active_realtime by _time 
+     | fillnull value=0 active_hist, active_realtime 
+     | eval count=round(active_hist+active_realtime, 2)
+     | stats avg(count) as count
+     | fields count
+     | eval count = round(count ,2)
+     | eval issue_type="Peak Hour Cron Collisions"
+     | eval severity=case(
+         count &gt; 80, "🔴 CRITICAL (&gt;20 concurrent)",
+         count &gt; 65, "🟡 ELEVATED (10-20 concurrent)",
+         1=1, "🟢 NORMAL (&lt;10)")
+     | eval recommended_action="Stagger cron schedules. Consider using schedule window='auto' for flexible execution timing."]
+    
+    [| rest /servicesNS/-/-/saved/searches splunk_server=local 
+     | where is_scheduled=1 AND disabled=0
+     | stats count by cron_schedule
+     | fields count
+     | eval issue_type="Scheduled Search Collisions"
+     | eval severity=case(
+         count &gt; 30, "🔴 CRITICAL (&gt;30 at same time)",
+         count &gt; 20, "🟡 ELEVATED (20-30 at same time)",
+         1=1, "🟢 NORMAL (&lt;20)")
+     | eval recommended_action="Review cron patterns. Reschedule searches to different minutes to avoid resource contention."
+     | sort - count
+     | head 1]
+
+    [| search index=_introspection host=$host_token$ component=Hostwide earliest=-15m latest=now
+     | eval read_ops=tonumber(coalesce('data.read_ops', 0))
+     | eval write_ops=tonumber(coalesce('data.write_ops', 0))
+     | eval total_ops=read_ops + write_ops
+     | stats avg(total_ops) as avg_io by host
+     | where avg_io &gt; 10000
+     | stats count
+     | eval issue_type="High Disk I/O Operations"
+     | eval severity=case(
+         count &gt; 5, "🔴 CRITICAL (Disk saturation)",
+         count &gt; 2, "🟡 ELEVATED (High I/O)",
+         1=1, "🟢 NORMAL")
+     | eval recommended_action="Monitor disk performance. Slow disk reads delay search results. Consider faster storage or reducing I/O load."]
+     
+    [| search index=_audit host=$host_token$ action=search info=completed 
+     | eval runtime_seconds=tonumber(total_run_time)
+     | where runtime_seconds &gt; 300
+     | stats dc(search_id) as count
+     | eval issue_type="Long-Running Searches (&gt;5 min)"
+     | eval severity=case(
+         count &gt; 50, "🔴 CRITICAL",
+         count &gt; 20, "🟡 ELEVATED",
+         1=1, "🟢 NORMAL")
+     | eval recommended_action="Consider summary indexing for searches with &gt;5min runtime. Optimize SPL logic and use tstats where possible."]
+    
+    
+| fillnull value=0 count
+| table issue_type, count, severity, recommended_action 
+| rename issue_type as "Issue Type", count as "Count", severity as "Severity", recommended_action as "Recommended Action"
+| sort -Count</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="drilldown">row</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="rowNumbers">true</option>
+        <option name="wrap">true</option>
+        <format type="color" field="Severity">
+          <colorPalette type="expression">case(match(value, "CRITICAL"), "#d93f3c", match(value, "ELEVATED"), "#f7bc38", match(value, "NORMAL"), "#65a637")</colorPalette>
+        </format>
+      </table>
+    </panel>
+    <panel>
+      <title>💡 Auto-Generated Resolution Recommendations</title>
+      <table>
+        <search>
+          <query>index=_internal host=$host_token$ sourcetype=scheduler
+| bin _time span=1h
+| stats count as search_count, dc(savedsearch_name) as unique_searches, values(savedsearch_name) as search_names by _time
+| where search_count &gt; 10
+| eval recommendation="⚠️ Adjust cron schedules: ".unique_searches." searches run simultaneously at ".strftime(_time, "%H:%M").". Stagger by 5-10 minute intervals."
+| append 
+    [| rest /servicesNS/-/-/saved/searches splunk_server=local 
+    | where is_scheduled=1 AND disabled=0 AND schedule_window!="auto"
+    | stats count
+    | eval recommendation="💡 Enable schedule window 'auto' for ".count." searches to prevent skips and improve scheduler flexibility"]
+| append
+    [search index=_internal  host=$host_token$  sourcetype=scheduler status=success 
+    | eval runtime=run_time
+    | where runtime &gt; 60
+    | stats count, values(savedsearch_name) as long_searches
+    | eval recommendation="🔧 Consider summary indexing for ".count." searches with &gt;1min runtime. Sample: ".mvindex(long_searches, 0)]
+| append
+    [| search index=_introspection  host=$host_token$ component=hostwide
+    | eval cpu_pct='data.cpu_system_pct' + 'data.cpu_user_pct'
+    | where cpu_pct &gt; 80
+    | stats count by host_group
+    | eval recommendation="🚨 CPU critical on ".host_group." - Investigate workload distribution and consider scaling"]
+| eval priority=case(
+    match(recommendation, "🚨"), "1 - CRITICAL",
+    match(recommendation, "⚠️"), "2 - HIGH",
+    match(recommendation, "🔧"), "3 - MEDIUM",
+    1=1, "4 - LOW"
+  )
+| table priority, recommendation
+| rename priority as "Priority", recommendation as "Recommendation"
+| sort priority</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="count">10</option>
+        <option name="drilldown">none</option>
+        <option name="rowNumbers">true</option>
+        <option name="wrap">true</option>
+        <format type="color" field="Priority">
+          <colorPalette type="map">{"1 - CRITICAL": "#d93f3c", "2 - HIGH": "#f58231", "3 - MEDIUM": "#f7bc38", "4 - LOW": "#4ECDC4"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>⏱️ Long-Running Searches (&gt;5 minutes)</title>
+      <table>
+        <search>
+          <query>index=_audit action=search info=completed host=$host_token$
+| eval runtime_seconds=total_run_time
+| where runtime_seconds &gt; 300
+| eval runtime_minutes=round(runtime_seconds/60, 2)
+| eval performance_impact=case(
+    runtime_seconds &gt; 1800, "🔴 SEVERE (&gt;30min)",
+    runtime_seconds &gt; 900, "🟡 HIGH (15-30min)",
+    runtime_seconds &gt; 300, "🟠 MODERATE (5-15min)",
+    1=1, "🟢 NORMAL"
+  )
+| eval optimization_tip=case(
+    runtime_seconds &gt; 1800, "Critical: Convert to summary index or report acceleration",
+    runtime_seconds &gt; 900, "High priority: Review SPL efficiency, add index/sourcetype filters early",
+    runtime_seconds &gt; 300, "Consider: Use tstats, optimize field extractions, limit time range",
+    1=1, "Monitor"
+  )
+| table _time, user, search, runtime_minutes, performance_impact, optimization_tip, total_run_time, event_count, scan_count
+| convert ctime(_time)
+| rename _time as "Execution Time", user as "User", search as "Search Query", runtime_minutes as "Runtime (min)", performance_impact as "Impact", optimization_tip as "Optimization Recommendation", total_run_time as "Seconds", event_count as "Events", scan_count as "Scanned"
+| sort -"Runtime (min)"</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="count">5</option>
+        <option name="drilldown">row</option>
+        <option name="rowNumbers">true</option>
+        <option name="wrap">true</option>
+        <format type="color" field="Impact">
+          <colorPalette type="map">{"🔴 SEVERE (&gt;30min)": "#d93f3c", "🟡 HIGH (15-30min)": "#f7bc38", "🟠 MODERATE (5-15min)": "#f58231"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>📊 Search Performance Benchmarks - Runtime Analysis</title>
+      <table>
+        <search>
+          <query>index=_audit action=search info=completed host=$host_token$ savedsearch_name=*
+| eval runtime_sec=total_run_time
+| bin _time span=1h
+| stats avg(runtime_sec) as avg_runtime, perc90(runtime_sec) as p90_runtime, max(runtime_sec) as max_runtime latest(_time) as _time by savedsearch_name
+| eval degradation_status=case(
+    avg_runtime &gt; 1800, "🔴 SEVERE DEGRADATION (&gt;30min)",
+    avg_runtime &gt; 600, "🟡 MODERATE DEGRADATION (10-30min)",
+    1=1, "🟠 MINOR DEGRADATION (5-10min)"
+    ) 
+| where avg_runtime &gt; 300
+| sort - avg_runtime
+| table _time savedsearch_name, avg_runtime, p90_runtime, max_runtime, degradation_status
+| rename degradation_status as Status, avg_runtime as "Avg. Run Time", max_runtime as "Max Run Time"</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="drilldown">cell</option>
+        <option name="refresh.display">progressbar</option>
+        <format type="color" field="Status">
+          <colorPalette type="map">{"🔴 SEVERE DEGRADATION (&gt;30min)": "#d93f3c", "🟡 MODERATE DEGRADATION (10-30min)": "#f7bc38", "🟠 MINOR DEGRADATION (5-10min)": #f58231"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>📈 Performance Degradation Detection</title>
+      <table>
+        <search>
+          <query>index=_audit action=search info=completed host=$host_token$ savedsearch_name=* 
+| eval runtime_sec=total_run_time 
+| bin _time span=1h 
+| stats avg(runtime_sec) as avg_runtime values(provenance) as provenance values(user) as user by _time, savedsearch_name 
+| sort savedsearch_name, _time 
+| streamstats current=f last(avg_runtime) as prev_runtime values(provenance) as provenance values(user) as user by savedsearch_name 
+| eval pct_change=round(((avg_runtime-prev_runtime)/prev_runtime)*100, 2) 
+| where pct_change &gt; 50 
+| eval degradation_status=case(
+    pct_change &gt; 100, "🔴 SEVERE DEGRADATION (&gt;100%)",
+    pct_change &gt; 80, "🟡 MODERATE DEGRADATION (80-100%)",
+    1=1, "🟠 MINOR DEGRADATION (50-80%)"
+    ) 
+| eval recommendation="Investigate data volume increase, SPL efficiency, or infrastructure changes" 
+| table savedsearch_name, provenance, user, _time, avg_runtime, prev_runtime, pct_change, degradation_status, recommendation 
+| convert ctime(_time) 
+| rename savedsearch_name as "Search Name", _time as "Period", avg_runtime as "Current Avg (sec)", prev_runtime as "Previous Avg (sec)", pct_change as "Change %", degradation_status as "Status", recommendation as "Recommendation" 
+| sort -"Change %"</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="count">5</option>
+        <option name="drilldown">row</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="rowNumbers">true</option>
+        <format type="color" field="Status">
+          <colorPalette type="map">{"🔴 SEVERE DEGRADATION (&gt;100%)": "#d93f3c", "🟡 MODERATE DEGRADATION (50-100%)": "#f7bc38", "🟠 MINOR DEGRADATION (20-50%)": "#f58231"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+  <row>
+    <panel>
+      <title>⏰ Concurrent Execution Peaks (&gt;10 cron jobs)</title>
+      <table>
+        <search>
+          <query>index=_internal host=$host_token$ sourcetype=scheduler 
+| bin _time span=1m
+| stats dc(savedsearch_name) as concurrent_searches, values(savedsearch_name) as search_list by _time
+| where concurrent_searches &gt; 10
+| eval peak_level=case(
+    concurrent_searches &gt; 20, "🔴 CRITICAL",
+    concurrent_searches &gt; 15, "🟡 HIGH",
+    1=1, "🟠 MODERATE"
+  )
+| eval recommendation="Stagger cron schedules. Consider using schedule window='auto' for ".concurrent_searches." searches"
+| convert ctime(_time)
+| table _time, peak_level, concurrent_searches, recommendation, search_list
+| rename _time as "Peak Time", peak_level as "Severity", concurrent_searches as "Concurrent Jobs", recommendation as "Recommended Action", search_list as "Affected Searches"
+| sort -"Concurrent Jobs"</query>
+          <earliest>$time_token.earliest$</earliest>
+          <latest>$time_token.latest$</latest>
+        </search>
+        <option name="count">1</option>
+        <option name="drilldown">row</option>
+        <option name="refresh.display">progressbar</option>
+        <option name="rowNumbers">true</option>
+        <format type="color" field="Severity">
+          <colorPalette type="map">{"🔴 CRITICAL": "#d93f3c", "🟡 HIGH": "#f7bc38", "🟠 MODERATE": "#f58231"}</colorPalette>
+        </format>
+      </table>
+    </panel>
+  </row>
+</form>
